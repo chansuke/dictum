@@ -430,6 +430,23 @@ fn format_is_charged_per_output_byte() {
 }
 
 #[test]
+fn string_of_bytes_is_charged_per_output_byte() {
+    // Each malformed sequence becomes one U+FFFD (3 bytes), as `from_utf8_lossy` does:
+    // a truncated character is one, and each stray byte is one.
+    for bytes in [&b"a\xff\xfeb"[..], b"\xe3\x81", b"\xe3\x81z\xf0\x9f", b"plain", b""] {
+        #[expect(clippy::disallowed_methods, reason = "the expected value, from the function the engine must match")]
+        let expected = String::from_utf8_lossy(bytes).into_owned();
+        let mut facts = sample();
+        facts.user.attrs = Dynamic::Bytes(bytes.to_vec());
+        let len = expected.len() as u64;
+        if len > 0 {
+            assert_eq!(eval_within("string(user.Attrs)", &facts, len - 1), Err(ErrorCode::AllocLimit), "{bytes:?}");
+        }
+        assert_eq!(eval_within("string(user.Attrs)", &facts, len), Ok(expected), "{bytes:?}");
+    }
+}
+
+#[test]
 fn folded_constant_containers_are_charged_when_copied_out() {
     // `c` folds at compile time into a `Seq::Const` of 1,000 ints; embedding it 70 times
     // into a dynamic array builds 71 outer elements and copies 71 + 70 * 1,000 = 70,071

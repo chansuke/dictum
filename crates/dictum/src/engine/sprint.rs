@@ -90,7 +90,16 @@ fn scalar(v: &Value<'_>, out: &mut Text, f: &mut Frame<'_>, span: Span) -> Resul
             &text
         }
         Repr::Str(s) => s.as_str(),
-        Repr::Bytes(b) => return out.push_str(f, &String::from_utf8_lossy(b.as_slice()), span),
+        // As `String::from_utf8_lossy`, which can take three times the bytes, uncharged.
+        Repr::Bytes(b) => {
+            for chunk in b.as_slice().utf8_chunks() {
+                out.push_str(f, chunk.valid(), span)?;
+                if !chunk.invalid().is_empty() {
+                    out.push(f, char::REPLACEMENT_CHARACTER, span)?;
+                }
+            }
+            return Ok(());
+        }
         Repr::Time(t, z) => {
             builtins::go_time(*t, z, &mut text);
             &text
