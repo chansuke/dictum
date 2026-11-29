@@ -4,7 +4,7 @@
 //! `Mon Jan 2 15:04:05 MST 2006` written the way the text looks.
 
 use alloc::string::String;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
@@ -20,10 +20,10 @@ pub(crate) fn zoned(t: jiff::Timestamp, z: &jiff::tz::TimeZone) -> (jiff::civil:
 }
 
 /// `-0700`, as Go writes an offset without a zone name.
-pub(crate) fn go_offset(seconds: i32, colon: bool, out: &mut String) {
+fn go_offset(seconds: i32, colon: bool, out: &mut impl Write) -> fmt::Result {
     let minutes = seconds.unsigned_abs() / 60;
-    out.push(if seconds < 0 { '-' } else { '+' });
-    let _ = write!(out, "{:02}{}{:02}", minutes / 60, if colon { ":" } else { "" }, minutes % 60);
+    out.write_char(if seconds < 0 { '-' } else { '+' })?;
+    write!(out, "{:02}{}{:02}", minutes / 60, if colon { ":" } else { "" }, minutes % 60)
 }
 
 /// One element of a layout (Go's `std*` constants).
@@ -190,15 +190,17 @@ fn next_chunk(layout: &[u8]) -> (&[u8], Option<Chunk>, &[u8]) {
 }
 
 /// Go's `appendInt`: `x` zero-padded to `width` digits, the sign in front.
-fn push_int(out: &mut String, x: i64, width: usize) {
+fn push_int(out: &mut impl Write, x: i64, width: usize) -> fmt::Result {
     if x < 0 {
-        out.push('-');
+        out.write_char('-')?;
     }
-    let _ = write!(out, "{:0width$}", x.unsigned_abs());
+    write!(out, "{:0width$}", x.unsigned_abs())
 }
 
-/// `t.Format(layout)` for `t` shown in zone `z`.
-pub(crate) fn format(t: Timestamp, z: &TimeZone, layout: &str, out: &mut String) {
+/// `t.Format(layout)` for `t` shown in zone `z`. A rule chooses the layout, so its
+/// length has no bound: each piece goes straight to `out`, and the first write that
+/// `out` refuses stops the formatting.
+pub(crate) fn format(t: Timestamp, z: &TimeZone, layout: &str, out: &mut impl Write) -> fmt::Result {
     let (dt, offset, name) = zoned(t, z);
     let (year, month, day) = (i64::from(dt.year()), usize::from(dt.month().unsigned_abs()), i64::from(dt.day()));
     let (hour, minute, second) = (i64::from(dt.hour()), i64::from(dt.minute()), i64::from(dt.second()));
@@ -210,68 +212,68 @@ pub(crate) fn format(t: Timestamp, z: &TimeZone, layout: &str, out: &mut String)
     let mut rest = layout.as_bytes();
     loop {
         let (prefix, chunk, suffix) = next_chunk(rest);
-        out.push_str(core::str::from_utf8(prefix).unwrap_or(""));
+        out.write_str(core::str::from_utf8(prefix).unwrap_or(""))?;
         let Some(chunk) = chunk else { break };
         rest = suffix;
         match chunk {
-            Chunk::Year => push_int(out, year.abs() % 100, 2),
-            Chunk::LongYear => push_int(out, year, 4),
-            Chunk::Month => out.push_str(month_name.get(..3).unwrap_or("")),
-            Chunk::LongMonth => out.push_str(month_name),
-            Chunk::NumMonth => push_int(out, i64::try_from(month).unwrap_or(0), 0),
-            Chunk::ZeroMonth => push_int(out, i64::try_from(month).unwrap_or(0), 2),
-            Chunk::WeekDay => out.push_str(day_name.get(..3).unwrap_or("")),
-            Chunk::LongWeekDay => out.push_str(day_name),
-            Chunk::Day => push_int(out, day, 0),
+            Chunk::Year => push_int(out, year.abs() % 100, 2)?,
+            Chunk::LongYear => push_int(out, year, 4)?,
+            Chunk::Month => out.write_str(month_name.get(..3).unwrap_or(""))?,
+            Chunk::LongMonth => out.write_str(month_name)?,
+            Chunk::NumMonth => push_int(out, i64::try_from(month).unwrap_or(0), 0)?,
+            Chunk::ZeroMonth => push_int(out, i64::try_from(month).unwrap_or(0), 2)?,
+            Chunk::WeekDay => out.write_str(day_name.get(..3).unwrap_or(""))?,
+            Chunk::LongWeekDay => out.write_str(day_name)?,
+            Chunk::Day => push_int(out, day, 0)?,
             Chunk::UnderDay => {
                 if day < 10 {
-                    out.push(' ');
+                    out.write_char(' ')?;
                 }
-                push_int(out, day, 0);
+                push_int(out, day, 0)?;
             }
-            Chunk::ZeroDay => push_int(out, day, 2),
+            Chunk::ZeroDay => push_int(out, day, 2)?,
             Chunk::UnderYearDay => {
                 for limit in [100, 10] {
                     if yday < limit {
-                        out.push(' ');
+                        out.write_char(' ')?;
                     }
                 }
-                push_int(out, yday, 0);
+                push_int(out, yday, 0)?;
             }
-            Chunk::ZeroYearDay => push_int(out, yday, 3),
-            Chunk::Hour => push_int(out, hour, 2),
-            Chunk::Hour12 => push_int(out, twelve, 0),
-            Chunk::ZeroHour12 => push_int(out, twelve, 2),
-            Chunk::Minute => push_int(out, minute, 0),
-            Chunk::ZeroMinute => push_int(out, minute, 2),
-            Chunk::Second => push_int(out, second, 0),
-            Chunk::ZeroSecond => push_int(out, second, 2),
-            Chunk::UpperPm => out.push_str(if hour >= 12 { "PM" } else { "AM" }),
-            Chunk::LowerPm => out.push_str(if hour >= 12 { "pm" } else { "am" }),
+            Chunk::ZeroYearDay => push_int(out, yday, 3)?,
+            Chunk::Hour => push_int(out, hour, 2)?,
+            Chunk::Hour12 => push_int(out, twelve, 0)?,
+            Chunk::ZeroHour12 => push_int(out, twelve, 2)?,
+            Chunk::Minute => push_int(out, minute, 0)?,
+            Chunk::ZeroMinute => push_int(out, minute, 2)?,
+            Chunk::Second => push_int(out, second, 0)?,
+            Chunk::ZeroSecond => push_int(out, second, 2)?,
+            Chunk::UpperPm => out.write_str(if hour >= 12 { "PM" } else { "AM" })?,
+            Chunk::LowerPm => out.write_str(if hour >= 12 { "pm" } else { "am" })?,
             Chunk::Offset(form) => {
                 if offset == 0 && form.iso {
-                    out.push('Z');
+                    out.write_char('Z')?;
                     continue;
                 }
                 let abs = i64::from(offset).abs();
-                out.push(if offset < 0 { '-' } else { '+' });
-                push_int(out, abs / 3600, 2);
+                out.write_char(if offset < 0 { '-' } else { '+' })?;
+                push_int(out, abs / 3600, 2)?;
                 if form.minutes {
                     if form.colon {
-                        out.push(':');
+                        out.write_char(':')?;
                     }
-                    push_int(out, abs / 60 % 60, 2);
+                    push_int(out, abs / 60 % 60, 2)?;
                 }
                 if form.seconds {
                     if form.colon {
-                        out.push(':');
+                        out.write_char(':')?;
                     }
-                    push_int(out, abs % 60, 2);
+                    push_int(out, abs % 60, 2)?;
                 }
             }
             Chunk::ZoneName => match &name {
-                Some(name) => out.push_str(name),
-                None => go_offset(offset, false, out),
+                Some(name) => out.write_str(name)?,
+                None => go_offset(offset, false, out)?,
             },
             Chunk::Fraction { nines, digits, comma } => {
                 let nanos = dt.subsec_nanosecond();
@@ -287,11 +289,12 @@ pub(crate) fn format(t: Timestamp, z: &TimeZone, layout: &str, out: &mut String)
                         continue;
                     }
                 }
-                out.push(if comma { ',' } else { '.' });
-                out.push_str(&text);
+                out.write_char(if comma { ',' } else { '.' })?;
+                out.write_str(&text)?;
             }
         }
     }
+    Ok(())
 }
 
 /// Go's `ParseInLocation(layout, value, loc)`. `None` when the value does not match.
@@ -772,7 +775,7 @@ mod tests {
 
     fn fmt(secs: i64, nanos: i32, zone: &str, layout: &str) -> String {
         let mut s = String::new();
-        format(Timestamp::new(secs, nanos).unwrap(), &tz(zone), layout, &mut s);
+        format(Timestamp::new(secs, nanos).unwrap(), &tz(zone), layout, &mut s).unwrap();
         s
     }
 
@@ -791,10 +794,33 @@ mod tests {
         assert_eq!(fmt(0, 0, "UTC", "Janx Mondayy"), "Janx Thursdayy");
     }
 
+    /// Accepts `room` bytes, then refuses, counting every write it is asked for.
+    struct Full {
+        room: usize,
+        writes: usize,
+    }
+
+    impl Write for Full {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.writes = self.writes.saturating_add(1);
+            self.room = self.room.checked_sub(s.len()).ok_or(fmt::Error)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn formatting_stops_at_the_first_refused_write() {
+        for layout in ["2006", "Jan", "MST", "-0700", "PM", ".000", "x2006"] {
+            let mut out = Full { room: 0, writes: 0 };
+            assert!(format(Timestamp::UNIX_EPOCH, &tz("UTC"), &layout.repeat(1_000), &mut out).is_err(), "{layout}");
+            assert!(out.writes <= 2, "{layout}: {} writes", out.writes);
+        }
+    }
+
     fn parsed(layout: &str, value: &str, zone: &str) -> Option<String> {
         let (t, z) = parse(layout, value, &tz(zone))?;
         let mut s = String::new();
-        format(t, &z, "2006-01-02 15:04:05.999999999 -0700 MST", &mut s);
+        format(t, &z, "2006-01-02 15:04:05.999999999 -0700 MST", &mut s).unwrap();
         Some(s)
     }
 

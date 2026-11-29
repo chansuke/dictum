@@ -5,6 +5,7 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::fmt;
 
 use dictum_syntax::Span;
 
@@ -178,6 +179,24 @@ impl Text {
         Ok(())
     }
 
+    /// Let a writer from a lower layer whose length is not known first (`layout`)
+    /// append. Each piece is charged before it is written, and the first one past
+    /// `max_alloc` is refused, so the writer must stop at an error.
+    pub(super) fn write_with<'a>(
+        &mut self,
+        f: &mut Frame<'a>,
+        span: Span,
+        write: impl FnOnce(&mut Charged<'_, 'a>) -> fmt::Result,
+    ) -> Result<(), Fault> {
+        let mut out = Charged { text: self, f, span, fault: None };
+        let written = write(&mut out);
+        match (out.fault, written) {
+            (Some(fault), _) => Err(fault),
+            (None, Err(fmt::Error)) => Err(internal("a writer failed on its own", span)),
+            (None, Ok(())) => Ok(()),
+        }
+    }
+
     pub(super) fn as_str(&self) -> &str {
         &self.buf
     }
@@ -188,6 +207,24 @@ impl Text {
 
     pub(super) fn into_value(self) -> Value<'static> {
         Value(Repr::Str(Str::Shared(self.into_shared())))
+    }
+}
+
+/// A [`Text`] as a `fmt::Write`, for [`Text::write_with`].
+pub(super) struct Charged<'t, 'a> {
+    text: &'t mut Text,
+    f: &'t mut Frame<'a>,
+    span: Span,
+    /// Why a write was refused: `fmt::Error` cannot say.
+    fault: Option<Fault>,
+}
+
+impl fmt::Write for Charged<'_, '_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.text.push_str(self.f, s, self.span).map_err(|fault| {
+            self.fault.get_or_insert(fault);
+            fmt::Error
+        })
     }
 }
 

@@ -1,8 +1,6 @@
 //! The methods of times, durations and locations, with the semantics of Go's
 //! `time.Time`, `time.Duration` and `*time.Location`.
 
-use alloc::string::String;
-
 use dictum_check::ir::Method;
 use dictum_syntax::Span;
 use jiff::tz::TimeZone;
@@ -108,11 +106,9 @@ pub(super) fn call<'a>(method: Method, recv: &Value<'a>, args: &[Value<'a>], f: 
         }),
         Method::Format => {
             let layout_text = arg(0)?.as_str().ok_or_else(|| internal("expected a string", span))?;
-            // Formatted aside: its length is a small multiple of the layout's, which
-            // was charged when it was built.
-            let mut out = String::new();
-            layout::format(t, z, layout_text, &mut out);
-            return Text::copy(f, &out, span);
+            let mut out = Text::new();
+            out.write_with(f, span, |out| layout::format(t, z, layout_text, out))?;
+            return Ok(out.into_value());
         }
         Method::In => time(t, arg(0)?.as_location().ok_or_else(|| internal("expected a location", span))?),
         Method::Utc => time(t, &TimeZone::UTC),

@@ -407,7 +407,8 @@ pub(crate) fn go_duration(d: jiff::SignedDuration, out: &mut String) {
 /// Go's `time.Time.String`: `2026-01-01 09:00:00 +0900 JST`, with a fraction only
 /// when nonzero.
 pub(crate) fn go_time(t: jiff::Timestamp, z: &jiff::tz::TimeZone, out: &mut String) {
-    super::layout::format(t, z, "2006-01-02 15:04:05.999999999 -0700 MST", out);
+    // Writing to a String cannot fail.
+    let _ = super::layout::format(t, z, "2006-01-02 15:04:05.999999999 -0700 MST", out);
 }
 
 /// A location as Go's `Location.String` names it.
