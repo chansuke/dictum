@@ -10,4 +10,6 @@ allow-indexing-slicing-in-tests = true
 disallowed-methods = [
     { path = "std::env::var", reason = "read the environment in dictum-testkit (oracle::cases, Oracle::locate) and pass the value in" },
     { path = "std::env::var_os", reason = "read the environment in dictum-testkit (oracle::cases, Oracle::locate) and pass the value in" },
+    # It allocates up to three times its input before anything is charged to max_alloc.
+    { path = "alloc::string::String::from_utf8_lossy", reason = "walk the bytes with utf8_chunks() and push each chunk to an engine::frame::Text, as engine/sprint.rs does" },
 ]
