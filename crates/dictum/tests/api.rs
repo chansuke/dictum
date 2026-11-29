@@ -411,6 +411,24 @@ fn string_builtins_precharge_alloc_on_tight_budgets() {
     assert_eq!(upper_rule.explain(&tight_upper).into_result().unwrap_err().code(), ErrorCode::AllocLimit);
 }
 
+/// `src` run with `max_alloc`, by `eval` and by `explain`, which must agree.
+fn eval_within(src: &str, facts: &Facts, max_alloc: u64) -> Result<String, ErrorCode> {
+    let rule = Rule::<String, Facts>::compile(src, &schema()).unwrap();
+    let ctx = Ctx::new(facts).with_now(sample_now()).with_limits(Limits::default().with_max_alloc(max_alloc));
+    let fast = rule.eval(&ctx).map_err(|e| e.code());
+    assert_eq!(fast, rule.explain(&ctx).into_result().map_err(|e| e.code()), "{src}");
+    fast
+}
+
+#[test]
+fn format_is_charged_per_output_byte() {
+    let mut facts = sample();
+    facts.user.name = "2006".repeat(3);
+    let year = eval_within("now().Format('2006')", &facts, 1_000).unwrap();
+    assert_eq!(eval_within("now().Format(user.Name)", &facts, 11), Err(ErrorCode::AllocLimit));
+    assert_eq!(eval_within("now().Format(user.Name)", &facts, 12), Ok(year.repeat(3)));
+}
+
 #[test]
 fn folded_constant_containers_are_charged_when_copied_out() {
     // `c` folds at compile time into a `Seq::Const` of 1,000 ints; embedding it 70 times

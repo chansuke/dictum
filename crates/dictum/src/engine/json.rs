@@ -288,11 +288,10 @@ impl Encoder<'_, '_> {
             builtins::go_time(t, z, &mut text);
             return Err(invalid("JSON time, year outside 0 to 9999", &text, self.span));
         }
-        let mut formatted = String::new();
-        formatted.push('"');
-        layout::format(t, z, "2006-01-02T15:04:05.999999999Z07:00", &mut formatted);
-        formatted.push('"');
-        self.push_str(&formatted)
+        self.push_char('"')?;
+        self.out
+            .write_with(self.f, self.span, |out| layout::format(t, z, "2006-01-02T15:04:05.999999999Z07:00", out))?;
+        self.push_char('"')
     }
 }
 
