@@ -53,6 +53,10 @@ impl<'f, F: Dictum> Ctx<'f, F> {
 /// Counting happens only where work is proportional to data: each element visited
 /// by a predicate, `in`, `join`, `sum`, ...; and each element or byte allocated for
 /// an array, map or string. A range is charged when iterated, not when created.
+/// Copying the result out is charged too, even when it is read from the facts: one
+/// per element, entry or field, and one per byte of its strings, bytes, map keys and
+/// field names, for each time the result holds them. Only a result that is a single
+/// string or bytes value not borrowed from the facts is not charged again.
 /// There is no depth limit here: nesting is bounded statically by the parser
 /// (`dictum_syntax::MAX_DEPTH`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

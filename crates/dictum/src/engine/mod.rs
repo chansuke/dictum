@@ -257,11 +257,16 @@ impl Prepared {
         (r, trace.into_report_tree(&self.checked.ir))
     }
 
-    /// A range in the result is materialized, and a shared value duplicated, when
-    /// it is copied out, so the copy is charged to the allocation budget here, first.
+    /// The result is copied out of the facts and the engine, so the whole copy is
+    /// charged to the allocation budget here, before any of it is built. A result that
+    /// is one computed string is copied once and was charged when it was built, so it
+    /// is not charged again.
     fn charge_result<'a>(&self, v: Value<'a>, frame: &mut Frame<'a>) -> Result<Value<'a>, Fault> {
         let span = self.checked.ir.body().span();
-        let copied = v.copied_elements(frame.budget.alloc_left());
+        if v.is_shared_text() {
+            return Ok(v);
+        }
+        let copied = v.copied_size(frame.budget.alloc_left());
         frame.budget.alloc(copied).map_err(|kind| Fault { kind, span })?;
         Ok(v)
     }
