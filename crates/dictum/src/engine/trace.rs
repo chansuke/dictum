@@ -21,6 +21,9 @@ pub(crate) enum Recorded<'a> {
 pub(crate) struct Trace<'a> {
     pub(crate) outcomes: Vec<Option<Recorded<'a>>>,
     pub(crate) elements: Vec<Option<u64>>,
+    /// What the report may still copy (`Value::copied_size`), over all its nodes:
+    /// many nodes can hold the same large value. Starts at `max_alloc`.
+    copy_left: u64,
 }
 
 /// A recorded value with more elements than this is not copied into the report;
@@ -29,9 +32,9 @@ pub(crate) struct Trace<'a> {
 const MAX_REPORTED_ELEMENTS: u64 = 10_000;
 
 impl<'a> Trace<'a> {
-    pub(crate) fn new(node_count: u32) -> Self {
+    pub(crate) fn new(node_count: u32, max_copied: u64) -> Self {
         let n = usize::try_from(node_count).unwrap_or(0);
-        Trace { outcomes: (0..n).map(|_| None).collect(), elements: alloc::vec![None; n] }
+        Trace { outcomes: (0..n).map(|_| None).collect(), elements: alloc::vec![None; n], copy_left: max_copied }
     }
 
     pub(crate) fn record(&mut self, id: NodeId, outcome: Recorded<'a>, element: Option<u64>) {
@@ -47,14 +50,26 @@ impl<'a> Trace<'a> {
     /// Conversions are transparent (the child is shown), a chain of struct field
     /// reads is one node, and the root is the body with the `let` values as its first
     /// children.
-    pub(crate) fn into_report_tree(self, program: &ir::Program) -> ExplainNode {
+    pub(crate) fn into_report_tree(mut self, program: &ir::Program) -> ExplainNode {
         let mut root = self.node(program.body());
         let lets: Vec<ExplainNode> = program.lets().iter().map(|e| self.node(e)).collect();
         root.children.splice(0..0, lets);
         root
     }
 
-    fn node(&self, e: &ir::Expr) -> ExplainNode {
+    /// A copy of `v` for the report, or `Elided` if it is too large.
+    fn shown(v: &Value<'_>, copy_left: &mut u64) -> NodeStatus {
+        if size(v) > MAX_REPORTED_ELEMENTS {
+            return NodeStatus::Elided;
+        }
+        let Some(left) = copy_left.checked_sub(v.copied_size(*copy_left)) else {
+            return NodeStatus::Elided;
+        };
+        *copy_left = left;
+        Dynamic::copy_of(v, Depth::TOP).map_or(NodeStatus::Elided, NodeStatus::Value)
+    }
+
+    fn node(&mut self, e: &ir::Expr) -> ExplainNode {
         let mut shown = e;
         while let ExprKind::Convert { arg, .. } = shown.kind() {
             shown = arg;
@@ -63,8 +78,7 @@ impl<'a> Trace<'a> {
         let status = match self.outcomes.get(id).and_then(Option::as_ref) {
             None => NodeStatus::Skipped,
             Some(Recorded::Failed(code)) => NodeStatus::Failed(*code),
-            Some(Recorded::Value(v)) if size(v) > MAX_REPORTED_ELEMENTS => NodeStatus::Elided,
-            Some(Recorded::Value(v)) => Dynamic::copy_of(v, Depth::TOP).map_or(NodeStatus::Elided, NodeStatus::Value),
+            Some(Recorded::Value(v)) => Self::shown(v, &mut self.copy_left),
         };
         let element = self.elements.get(id).copied().flatten();
         let children = match shown.kind() {

@@ -247,7 +247,8 @@ impl Prepared {
 
     /// Run `interp` with a trace for `explain`.
     pub(crate) fn explain<'a>(&self, frame: &mut Frame<'a>) -> (Result<Value<'a>, Fault>, ExplainNode) {
-        let mut trace = Trace::new(self.checked.ir.node_count());
+        // The report's copies get a budget of their own, as large as the rule's.
+        let mut trace = Trace::new(self.checked.ir.node_count(), frame.budget.alloc_left());
         if let Err(fault) = self.check_root(frame) {
             trace.record(self.checked.ir.body().id(), trace::Recorded::Failed(fault.kind.code()), None);
             return (Err(fault), trace.into_report_tree(&self.checked.ir));

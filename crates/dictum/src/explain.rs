@@ -161,6 +161,8 @@ pub enum NodeStatus {
     /// Evaluation failed here; the error is `Report::result()`.
     Failed(ErrorCode),
     /// Evaluated to a value too large to copy into the report (more than 10 000
-    /// elements, such as a long range). The result is unaffected.
+    /// elements, such as a long range, or more than is left of `Limits::max_alloc`,
+    /// which bounds all the values in the report together, apart from the rule's own
+    /// budget). The result is unaffected.
     Elided,
 }
