@@ -103,6 +103,10 @@ pub(super) fn boolean(v: &Value<'_>, span: Span) -> Result<bool, Fault> {
 pub(super) fn string<'v>(v: &'v Value<'_>, span: Span) -> Result<&'v str, Fault> {
     v.as_str().ok_or_else(|| internal("expected a string", span))
 }
+/// The string of `v` as a map key: borrowed or shared, never copied.
+pub(super) fn key<'a>(v: &Value<'a>, span: Span) -> Result<Str<'a>, Fault> {
+    v.to_str().ok_or_else(|| internal("expected a string", span))
+}
 fn time(v: &Value<'_>, span: Span) -> Result<jiff::Timestamp, Fault> {
     v.as_time().ok_or_else(|| internal("expected a time", span))
 }
@@ -249,13 +253,12 @@ impl<'a> Walk<'_, '_, 'a> {
             }
             ExprKind::Map(pairs) => {
                 alloc(f, pairs.len(), span)?;
-                let mut out: Vec<(Arc<str>, Value<'a>)> = Vec::with_capacity(pairs.len());
+                let mut out: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(pairs.len());
                 for (k, v) in pairs {
-                    let key = self.expr(k, f)?;
-                    let key: Arc<str> = string(&key, k.span())?.into();
+                    let key = key(&self.expr(k, f)?, k.span())?;
                     let value = self.expr(v, f)?;
                     if out.iter().any(|(seen, _)| *seen == key) {
-                        return Err(Frame::fault(EvalErrorKind::DuplicateKey((*key).into()), k.span()));
+                        return Err(Frame::fault(EvalErrorKind::DuplicateKey(key.as_str().into()), k.span()));
                     }
                     out.push((key, value));
                 }
@@ -487,24 +490,22 @@ pub(super) fn predicate<'a>(
             Ok(if op == PredicateOp::FindLast { Value::NIL } else { Value::int(-1) })
         }
         PredicateOp::GroupBy => {
-            let mut groups: Vec<(Arc<str>, Vec<Value<'a>>)> = Vec::new();
-            let mut index: BTreeMap<Arc<str>, usize> = BTreeMap::new();
+            let mut groups: Vec<(Str<'a>, Vec<Value<'a>>)> = Vec::new();
+            let mut index: BTreeMap<Str<'a>, usize> = BTreeMap::new();
             for i in 0..s.len() {
-                let key = visit(&mut body, s, i, None, f, span)?;
-                let key = string(&key, span)?;
+                let key = key(&visit(&mut body, s, i, None, f, span)?, span)?;
                 let elem = nth(s, i, span)?;
                 alloc(f, 1, span)?;
-                match index.get(key).and_then(|&g| groups.get_mut(g)) {
+                match index.get(key.as_str()).and_then(|&g| groups.get_mut(g)) {
                     Some((_, group)) => group.push(elem),
                     None => {
                         alloc(f, 1, span)?;
-                        let key: Arc<str> = key.into();
                         index.insert(key.clone(), groups.len());
                         groups.push((key, alloc::vec![elem]));
                     }
                 }
             }
-            let groups: Vec<(Arc<str>, Value<'a>)> = groups.into_iter().map(|(k, xs)| (k, Value::array(xs))).collect();
+            let groups: Vec<(Str<'a>, Value<'a>)> = groups.into_iter().map(|(k, xs)| (k, Value::array(xs))).collect();
             Ok(Value::map(groups))
         }
         PredicateOp::SortBy(kind) => {
@@ -699,11 +700,11 @@ pub(super) fn deep_equal(
             steps(f, a.len(), span)?;
             let mut entries = Vec::with_capacity(a.len());
             a.for_each(&mut |k, v| {
-                entries.push((String::from(k), v));
+                entries.push((k, v));
                 ControlFlow::Continue(())
             });
             for (k, x) in entries {
-                match b.get(&k) {
+                match b.get(k.as_str()) {
                     Some(y) if deep_equal(&x, &y, deeper(depth, span)?, f, span)? => {}
                     _ => return Ok(false),
                 }
@@ -897,9 +898,9 @@ pub(super) fn check<'a>(v: Value<'a>, ty: &Type, f: &mut Frame<'a>, span: Span) 
                 return Ok(v);
             }
             steps(f, m.len(), span)?;
-            let mut entries: Vec<(Arc<str>, Value<'a>)> = Vec::with_capacity(m.len());
+            let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
             m.for_each(&mut |k, x| {
-                entries.push((k.into(), x));
+                entries.push((k, x));
                 ControlFlow::Continue(())
             });
             let mut out = Vec::with_capacity(entries.len());
@@ -1149,7 +1150,7 @@ pub(super) fn intrinsic<'a>(op: Intrinsic, args: &[Value<'a>], f: &mut Frame<'a>
             let mut out = Vec::with_capacity(m.len());
             let mut failed = None;
             m.for_each(&mut |k, v| {
-                let x = if op == Intrinsic::Keys { Text::copy(f, k, span) } else { Ok(v) };
+                let x = if op == Intrinsic::Keys { Text::copy(f, k.as_str(), span) } else { Ok(v) };
                 match x {
                     Ok(x) => {
                         out.push(x);
@@ -1172,7 +1173,7 @@ pub(super) fn intrinsic<'a>(op: Intrinsic, args: &[Value<'a>], f: &mut Frame<'a>
             alloc(f, m.len().saturating_mul(3), span)?;
             let mut out = Vec::with_capacity(m.len());
             let mut failed = None;
-            m.for_each(&mut |k, v| match Text::copy(f, k, span) {
+            m.for_each(&mut |k, v| match Text::copy(f, k.as_str(), span) {
                 Ok(k) => {
                     out.push(Value::array(alloc::vec![k, v]));
                     ControlFlow::Continue(())
@@ -1191,7 +1192,7 @@ pub(super) fn intrinsic<'a>(op: Intrinsic, args: &[Value<'a>], f: &mut Frame<'a>
             let xs = seq(arg(0)?, span)?;
             steps(f, xs.len(), span)?;
             alloc(f, xs.len(), span)?;
-            let mut out: BTreeMap<Arc<str>, Value<'a>> = BTreeMap::new();
+            let mut out: BTreeMap<Str<'a>, Value<'a>> = BTreeMap::new();
             for x in xs.iter() {
                 let text = |f: &mut Frame<'a>, v: &Value<'_>| -> Result<String, Fault> {
                     let mut out = Text::new();
@@ -1202,12 +1203,12 @@ pub(super) fn intrinsic<'a>(op: Intrinsic, args: &[Value<'a>], f: &mut Frame<'a>
                 else {
                     return Err(invalid("pair", &text(f, &x)?));
                 };
-                let Some(k) = k.as_str() else {
+                let Some(key) = k.to_str() else {
                     return Err(invalid("pair key, not a string", &text(f, &k)?));
                 };
-                out.insert(k.into(), v);
+                out.insert(key, v);
             }
-            let entries: Vec<(Arc<str>, Value<'a>)> = out.into_iter().collect();
+            let entries: Vec<(Str<'a>, Value<'a>)> = out.into_iter().collect();
             Ok(Value::map(entries))
         }
         Intrinsic::ToInt(_) => {

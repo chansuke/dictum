@@ -28,7 +28,7 @@ use crate::engine::frame::{self, Fault, Frame, Res, at, internal};
 use crate::engine::interp;
 use crate::engine::ops;
 use crate::engine::set::ConstSet;
-use crate::engine::value::{Repr, Seq, Value};
+use crate::engine::value::{Repr, Seq, Str, Value};
 
 /// The Rust type a node of some dictum type evaluates to.
 pub(crate) trait Kind: 'static {
@@ -447,13 +447,12 @@ impl<'c> Compiler<'c> {
                     .collect::<Result<Vec<_>, Ice>>()?;
                 Compiled::Value(value_node(move |f| {
                     frame::alloc(f, pairs.len(), span)?;
-                    let mut out: Vec<(Arc<str>, Value<'_>)> = Vec::with_capacity(pairs.len());
+                    let mut out: Vec<(Str<'_>, Value<'_>)> = Vec::with_capacity(pairs.len());
                     for (k, k_span, v) in &pairs {
-                        let key = k(f)?;
-                        let key: Arc<str> = interp::string(&key, *k_span)?.into();
+                        let key = interp::key(&k(f)?, *k_span)?;
                         let value = v(f)?;
                         if out.iter().any(|(seen, _)| *seen == key) {
-                            return Err(Frame::fault(EvalErrorKind::DuplicateKey((*key).into()), *k_span));
+                            return Err(Frame::fault(EvalErrorKind::DuplicateKey(key.as_str().into()), *k_span));
                         }
                         out.push((key, value));
                     }

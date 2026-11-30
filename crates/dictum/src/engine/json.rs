@@ -8,7 +8,6 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::ops::ControlFlow;
@@ -18,7 +17,7 @@ use dictum_syntax::{MAX_DEPTH, Span};
 
 use crate::EvalErrorKind;
 use crate::engine::frame::{Fault, Frame, Res, Text, alloc, internal, steps};
-use crate::engine::value::{MAX_VALUE_DEPTH, Object, Repr, Seq, Value};
+use crate::engine::value::{MAX_VALUE_DEPTH, Object, Repr, Seq, Str, Value};
 use crate::engine::{builtins, layout};
 
 fn invalid(what: &'static str, value: &str, span: Span) -> Fault {
@@ -61,7 +60,7 @@ pub(crate) fn encode<'a>(v: &Value<'a>, f: &mut Frame<'_>, span: Span) -> Result
                         e.push_char(',')?;
                     }
                     e.newline(depth)?;
-                    e.string(&k)?;
+                    e.string(k.as_str())?;
                     e.push_str(": ")?;
                     Some(x)
                 } else {
@@ -102,7 +101,7 @@ pub(crate) fn encode<'a>(v: &Value<'a>, f: &mut Frame<'_>, span: Span) -> Result
 
 enum EncodeFrame<'a> {
     Array { seq: Seq<'a>, index: usize },
-    Map { entries: Vec<(String, Value<'a>)>, first: bool },
+    Map { entries: Vec<(Str<'a>, Value<'a>)>, first: bool },
     Object { obj: &'a dyn Object, index: usize },
 }
 
@@ -175,9 +174,9 @@ impl Encoder<'_, '_> {
                     self.push_str("{}")?;
                     return Ok(());
                 }
-                let mut entries: Vec<(String, Value<'a>)> = Vec::with_capacity(m.len());
+                let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
                 m.for_each(&mut |k, x| {
-                    entries.push((k.into(), x));
+                    entries.push((k, x));
                     ControlFlow::Continue(())
                 });
                 if entries.is_empty() {
@@ -525,7 +524,7 @@ impl<'a> Decoder<'_, '_, 'a> {
     fn object(&mut self, depth: u32) -> Res<'a> {
         self.expect(b'{')?;
         self.space();
-        let mut out: BTreeMap<Arc<str>, Value<'a>> = BTreeMap::new();
+        let mut out: BTreeMap<Str<'a>, Value<'a>> = BTreeMap::new();
         if self.peek() == Some(b'}') {
             self.bump();
             return Ok(Value::map(Vec::new()));
@@ -540,13 +539,13 @@ impl<'a> Decoder<'_, '_, 'a> {
             if !out.contains_key(key.as_str()) {
                 alloc(self.f, 1, self.span)?;
             }
-            out.insert(key.into_shared(), x);
+            out.insert(key.into_str(), x);
             self.space();
             match self.peek() {
                 Some(b',') => self.bump(),
                 Some(b'}') => {
                     self.bump();
-                    let entries: Vec<(Arc<str>, Value<'a>)> = out.into_iter().collect();
+                    let entries: Vec<(Str<'a>, Value<'a>)> = out.into_iter().collect();
                     return Ok(Value::map(entries));
                 }
                 None => return Err(self.fail("JSON, unexpected end")),
