@@ -465,15 +465,91 @@ fn folded_constant_containers_are_charged_when_copied_out() {
     let out = rule.eval(&exact).unwrap();
     assert!(matches!(out, Dynamic::Array(xs) if xs.len() == 71));
 
-    // Same for folded constant maps (`MapRef::Const`): 4 * 5 entries + 5 outer = 25 copied,
-    // plus 5 for the outer array literal = 30 total alloc.
+    // Same for folded constant maps (`MapRef::Const`): 4 * (5 entries + 5 bytes of keys) +
+    // 5 outer = 45 copied, plus 5 for the outer array literal = 50 total alloc.
     let map_rule =
         Rule::<Dynamic, Facts>::compile("let m = {a: 1, b: 2, c: 3, d: 4, e: 5}; [user.Age, m, m, m, m]", &schema())
             .unwrap();
-    let fail = Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(29));
-    let ok = Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(30));
+    let fail = Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(49));
+    let ok = Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(50));
     assert_eq!(map_rule.eval(&fail).unwrap_err().code(), ErrorCode::AllocLimit);
     assert!(map_rule.eval(&ok).is_ok());
+}
+
+/// What building `v` takes: one per element or entry, and one per byte of text.
+fn built(v: &Dynamic) -> u64 {
+    match v {
+        Dynamic::String(s) => s.len() as u64,
+        Dynamic::Bytes(b) => b.len() as u64,
+        Dynamic::Array(xs) => xs.iter().map(|x| built(x).saturating_add(1)).sum(),
+        Dynamic::Map(m) => m.iter().map(|(k, x)| built(x).saturating_add(k.len() as u64).saturating_add(1)).sum(),
+        _ => 0,
+    }
+}
+
+/// `src` needs exactly `rule` (what it allocates itself) plus its whole result.
+fn assert_copy_is_charged(src: &str, facts: &Facts, rule: u64) {
+    let compiled = Rule::<Dynamic, Facts>::compile(src, &schema()).unwrap();
+    let ctx = Ctx::new(facts);
+    let need = rule.saturating_add(built(&compiled.eval(&ctx).unwrap()));
+    let short = need.checked_sub(1).unwrap();
+    let within = |n| ctx.with_limits(Limits::default().with_max_alloc(n));
+    assert!(compiled.eval(&within(need)).is_ok(), "{src} with {need}");
+    assert!(compiled.explain(&within(need)).into_result().is_ok(), "{src} with {need}");
+    assert_eq!(compiled.eval(&within(short)).unwrap_err().code(), ErrorCode::AllocLimit, "{src}");
+    assert_eq!(compiled.explain(&within(short)).into_result().unwrap_err().code(), ErrorCode::AllocLimit, "{src}");
+}
+
+#[test]
+fn copying_the_result_out_is_charged_per_element_and_byte() {
+    let mut facts = sample();
+    let mut host = DynMap::new();
+    host.insert("key", Dynamic::Array(vec![Dynamic::String("text".into()), Dynamic::Bytes(vec![1; 7])]));
+    facts.user.attrs = Dynamic::Map(host);
+    // Read from the facts, so only the copy is charged.
+    for src in ["user", "user.Name", "user.Tags", "user.Attrs"] {
+        assert_copy_is_charged(src, &facts, 0);
+    }
+    // The rule allocates its own container, and each reference in it is copied.
+    assert_copy_is_charged("[user, user]", &facts, 2);
+    assert_copy_is_charged("[user.Attrs, user.Attrs]", &facts, 2);
+    assert_copy_is_charged("{(user.Name): user.Name}", &facts, 1);
+    assert_copy_is_charged("map(1..3, user.Name)", &facts, 3);
+
+    facts.user.attrs = Dynamic::Bytes(vec![1; 7]);
+    assert_copy_is_charged("user.Attrs", &facts, 0);
+
+    // The copy and its charge stop at the same depth.
+    let schema = schema();
+    let rule = Rule::<Dynamic, Facts>::compile("user.Attrs", &schema).unwrap();
+    let mut deepest = Dynamic::String("text".into());
+    loop {
+        facts.user.attrs = Dynamic::Array(vec![deepest.clone()]);
+        if let Err(e) = rule.eval(&Ctx::new(&facts)) {
+            assert_eq!(e.code(), ErrorCode::DepthLimit);
+            break;
+        }
+        deepest = Dynamic::Array(vec![deepest]);
+    }
+    facts.user.attrs = deepest;
+    assert_copy_is_charged("user.Attrs", &facts, 0);
+}
+
+#[test]
+fn every_output_type_is_charged_for_its_copy() {
+    let facts = sample();
+    let len = facts.user.name.len() as u64;
+    let within = |n| Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(n));
+    let one = Rule::<String, Facts>::compile("user.Name", &schema()).unwrap();
+    assert_eq!(one.eval(&within(len - 1)).unwrap_err().code(), ErrorCode::AllocLimit);
+    assert!(one.eval(&within(len)).is_ok());
+    let optional = Rule::<Option<String>, Facts>::compile("user.Name", &schema()).unwrap();
+    assert_eq!(optional.eval(&within(len - 1)).unwrap_err().code(), ErrorCode::AllocLimit);
+    assert!(optional.eval(&within(len)).is_ok());
+    // `map` allocates 3 elements, and the copy 3 elements and 3 names.
+    let many = Rule::<Vec<String>, Facts>::compile("map(1..3, user.Name)", &schema()).unwrap();
+    assert_eq!(many.eval(&within(5 + 3 * len)).unwrap_err().code(), ErrorCode::AllocLimit);
+    assert!(many.eval(&within(6 + 3 * len)).is_ok());
 }
 
 #[test]

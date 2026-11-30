@@ -47,7 +47,8 @@ pub enum Dynamic {
 
 impl Dynamic {
     /// A deep, owned copy of an evaluated value. Structs become maps keyed by field
-    /// name. `None` when the value nests past `MAX_WALK_DEPTH`.
+    /// name. `None` when the value nests past `MAX_WALK_DEPTH`. The caller has charged
+    /// `Value::copied_size`, which must count what this builds.
     pub(crate) fn copy_of(v: &Value<'_>, depth: Depth) -> Option<Dynamic> {
         let inner = |x: &Value<'_>| depth.deeper().and_then(|d| Dynamic::copy_of(x, d));
         Some(match &v.0 {

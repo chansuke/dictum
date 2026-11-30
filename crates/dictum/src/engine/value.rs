@@ -498,58 +498,21 @@ impl<'a> Value<'a> {
         matches!(self.0, Repr::Nil)
     }
 
-    /// Elements that copying this value out (to a `Dynamic` result) would build
-    /// beyond what is in memory: a range's elements, and a computed or constant
-    /// container once per reference, since the copy is a tree. Counting stops past
-    /// `limit`.
-    pub(crate) fn copied_elements(&self, limit: u64) -> u64 {
+    /// What copying this value out (a rule's result, a value in a report) builds: one
+    /// per element, entry or field, and one per byte of each string, bytes value, map
+    /// key and field name. The copy is a tree, so a value is counted once per
+    /// reference, whether the rule or the host holds it. Counting stops past `limit`,
+    /// and past `MAX_WALK_DEPTH`, where the copy stops too.
+    pub(crate) fn copied_size(&self, limit: u64) -> u64 {
         let mut n = 0u64;
-        self.count_copied(limit, &mut n);
+        count_copied(self, limit, &mut n, Depth::TOP);
         n
     }
 
-    fn count_copied(&self, limit: u64, n: &mut u64) {
-        let add = |n: &mut u64, k: usize| *n = n.saturating_add(u64::try_from(k).unwrap_or(u64::MAX));
-        match &self.0 {
-            Repr::Array(s @ Seq::Range { .. }) => add(n, s.len()),
-            Repr::Array(Seq::Owned(xs, _)) => {
-                add(n, xs.len());
-                for x in xs.iter() {
-                    if *n > limit {
-                        return;
-                    }
-                    x.count_copied(limit, n);
-                }
-            }
-            Repr::Array(Seq::Const(xs)) => {
-                add(n, xs.len());
-                for x in xs.iter() {
-                    if *n > limit {
-                        return;
-                    }
-                    count_const(x, limit, n);
-                }
-            }
-            Repr::Map(MapRef::Owned(kvs, _)) => {
-                add(n, kvs.len());
-                for (_, x) in kvs.iter() {
-                    if *n > limit {
-                        return;
-                    }
-                    x.count_copied(limit, n);
-                }
-            }
-            Repr::Map(MapRef::Const(kvs)) => {
-                add(n, kvs.len());
-                for (_, x) in kvs.iter() {
-                    if *n > limit {
-                        return;
-                    }
-                    count_const(x, limit, n);
-                }
-            }
-            _ => {}
-        }
+    /// Whether this is one string or bytes value that the rule does not borrow from
+    /// the facts.
+    pub(crate) fn is_shared_text(&self) -> bool {
+        matches!(self.0, Repr::Str(Str::Shared(_)) | Repr::Bytes(Bytes::Shared(_)))
     }
 
     /// Borrow a derived struct.
@@ -579,28 +542,60 @@ impl<'a> Value<'a> {
     }
 }
 
-fn count_const(c: &Const, limit: u64, n: &mut u64) {
+/// Must count everything `Dynamic::copy_of` builds. Each visit but the first is paid
+/// for by its container's length, so counting visits at most `limit` values.
+fn count_copied(v: &Value<'_>, limit: u64, n: &mut u64, depth: Depth) {
     let add = |n: &mut u64, k: usize| *n = n.saturating_add(u64::try_from(k).unwrap_or(u64::MAX));
-    match c {
-        Const::Array(xs) => {
-            add(n, xs.len());
-            for x in xs.iter() {
+    let child = |x: &Value<'_>, n: &mut u64| {
+        if let Some(inner) = depth.deeper() {
+            count_copied(x, limit, n, inner);
+        }
+    };
+    match &v.0 {
+        Repr::Nil
+        | Repr::Bool(_)
+        | Repr::Int(_)
+        | Repr::Float(_)
+        | Repr::Time(..)
+        | Repr::Duration(_)
+        | Repr::Location(_) => {}
+        #[cfg(feature = "decimal")]
+        Repr::Decimal(_) => {}
+        Repr::Str(s) => add(n, s.as_str().len()),
+        Repr::Bytes(b) => add(n, b.as_slice().len()),
+        Repr::Array(s @ Seq::Range { .. }) => add(n, s.len()),
+        Repr::Array(s) => {
+            add(n, s.len());
+            for x in s.iter() {
                 if *n > limit {
                     return;
                 }
-                count_const(x, limit, n);
+                child(&x, n);
             }
         }
-        Const::Map(kvs) => {
-            add(n, kvs.len());
-            for (_, x) in kvs.iter() {
+        Repr::Map(m) => {
+            add(n, m.len());
+            m.for_each(&mut |k, x| {
+                add(n, k.as_str().len());
+                if *n > limit {
+                    return ControlFlow::Break(());
+                }
+                child(&x, n);
+                ControlFlow::Continue(())
+            });
+        }
+        Repr::Object(o) => {
+            let fields = o.desc().fields();
+            add(n, fields.len());
+            for (i, f) in fields.iter().enumerate() {
+                add(n, f.name().len());
                 if *n > limit {
                     return;
                 }
-                count_const(x, limit, n);
+                let x = u16::try_from(i).map_or_else(|_| missing_field(), |i| o.field(FieldId::new(i)));
+                child(&x, n);
             }
         }
-        _ => {}
     }
 }
 
