@@ -553,6 +553,34 @@ fn every_output_type_is_charged_for_its_copy() {
 }
 
 #[test]
+fn a_report_copies_at_most_max_alloc() {
+    fn copied(node: &dictum::ExplainNode, elided: &mut bool) -> u64 {
+        let own = match node.status() {
+            NodeStatus::Value(v) => built(v),
+            NodeStatus::Elided => {
+                *elided = true;
+                0
+            }
+            _ => 0,
+        };
+        own + node.children().iter().map(|c| copied(c, elided)).sum::<u64>()
+    }
+
+    let mut facts = sample();
+    facts.user.name = "k".repeat(100);
+    let ctx = Ctx::new(&facts).with_limits(Limits::default().with_max_alloc(250));
+    // One long list of a shared string, and one string that many nodes hold.
+    for src in ["len(map(1..9, user.Name))", "len([user.Name, user.Name, user.Name])"] {
+        let report = Rule::<i64, Facts>::compile(src, &schema()).unwrap().explain(&ctx);
+        assert!(report.result().is_ok(), "{src}");
+        let mut elided = false;
+        let total = copied(report.root(), &mut elided);
+        assert!((100..=250).contains(&total), "{src}: {total}");
+        assert!(elided, "{src}");
+    }
+}
+
+#[test]
 fn to_json_enforces_depth_limit_on_deeply_nested_dynamic() {
     let rule = Rule::<String, Facts>::compile("toJSON(user.Attrs)", &schema()).unwrap();
     let nest_array = |levels: usize| {
