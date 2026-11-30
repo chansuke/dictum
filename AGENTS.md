@@ -19,6 +19,7 @@ Change the design to pass it; do not silence the check.
 | every Lean name the optimizations cite exists | `crates/dictum/tests/formal_names.rs` |
 | no TODO, workaround, unexplained `#[ignore]` or fixed case count on added lines | `scripts/check-escape-hatches.sh` |
 | a computed string is charged to `max_alloc` before it grows: build it with `engine::frame::Text` | `crates/dictum/tests/charged_strings.rs`; `Value::string` and `built` no longer exist; `clippy.toml` refuses `String::from_utf8_lossy` |
+| a map key is shared, never copied: take it as a `Str` from `MapRef::for_each` or `interp::key` | the type of `Value::map`; `crates/dictum/tests/charged_strings.rs` refuses a new `Str::Shared`; nothing stops a temporary `String` copy |
 | a recursive walk over a value takes a `Depth` | `crates/dictum/tests/bounded_walks.rs`, `a_host_dynamic_nested_past_the_walk_limit_is_a_depth_error` |
 | the checks that run locally are the ones CI runs | CI runs `scripts/verify` |
 | a change to a rule's meaning or typing changes `formal/lean`; a change to sharing, caching or budgets changes `formal/tla` | nothing: judgment, below. `scripts/verify` runs `drt` and `tla` for the files that need them |

@@ -7,6 +7,8 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
+use core::cmp::Ordering;
 use core::ops::ControlFlow;
 
 use dictum_check::ir::Const;
@@ -141,6 +143,33 @@ impl Str<'_> {
     }
 }
 
+/// By text, so a `BTreeMap<Str, _>` sorts as Go does and is looked up by `&str`.
+impl PartialEq for Str<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Str<'_> {}
+
+impl PartialOrd for Str<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Str<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl Borrow<str> for Str<'_> {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Bytes<'a> {
     Borrowed(&'a [u8]),
@@ -207,7 +236,7 @@ pub(crate) enum MapRef<'a> {
     Borrowed(&'a dyn MapView),
     /// A map literal: insertion order, unique keys (checked when built). Literals
     /// are small, so lookup is a linear scan; no hasher is needed in `no_std`.
-    Owned(Arc<[(Arc<str>, Value<'a>)]>, u16),
+    Owned(Arc<[(Str<'a>, Value<'a>)]>, u16),
     /// A constant of the rule, as `Seq::Const`.
     Const(Arc<[(Arc<str>, Const)]>),
 }
@@ -224,25 +253,26 @@ impl<'a> MapRef<'a> {
     pub(crate) fn get(&self, key: &str) -> Option<Value<'a>> {
         match self {
             MapRef::Borrowed(m) => m.get(key),
-            MapRef::Owned(kvs, _) => kvs.iter().find(|(k, _)| &**k == key).map(|(_, v)| v.clone()),
+            MapRef::Owned(kvs, _) => kvs.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v.clone()),
             MapRef::Const(kvs) => kvs.iter().find(|(k, _)| &**k == key).map(|(_, v)| Value::from_const(v)),
         }
     }
 
-    /// Visit entries in order until `f` breaks.
-    pub(crate) fn for_each(&self, f: &mut dyn FnMut(&str, Value<'a>) -> ControlFlow<()>) {
+    /// Visit entries in order until `f` breaks. Keeping a key costs no copy: it is
+    /// borrowed from the facts or shared, so it needs no charge to `max_alloc`.
+    pub(crate) fn for_each(&self, f: &mut dyn FnMut(Str<'a>, Value<'a>) -> ControlFlow<()>) {
         match self {
-            MapRef::Borrowed(m) => m.for_each(&mut |k, v| f(k, v)),
+            MapRef::Borrowed(m) => m.for_each(&mut |k, v| f(Str::Borrowed(k), v)),
             MapRef::Owned(kvs, _) => {
                 for (k, v) in kvs.iter() {
-                    if f(k, v.clone()).is_break() {
+                    if f(k.clone(), v.clone()).is_break() {
                         break;
                     }
                 }
             }
             MapRef::Const(kvs) => {
                 for (k, v) in kvs.iter() {
-                    if f(k, Value::from_const(v)).is_break() {
+                    if f(Str::Shared(k.clone()), Value::from_const(v)).is_break() {
                         break;
                     }
                 }
@@ -288,8 +318,9 @@ impl<'a> Value<'a> {
         Value(Repr::Array(Seq::Owned(Arc::from(xs), depth)))
     }
 
-    /// A map built during evaluation: insertion order, unique keys.
-    pub(crate) fn map(kvs: Vec<(Arc<str>, Value<'a>)>) -> Self {
+    /// A map built during evaluation: insertion order, unique keys. A key is a string
+    /// the rule already has, shared, or a `Text`'s, which was charged.
+    pub(crate) fn map(kvs: Vec<(Str<'a>, Value<'a>)>) -> Self {
         let depth = nesting(kvs.iter().map(|(_, v)| v));
         Value(Repr::Map(MapRef::Owned(Arc::from(kvs), depth)))
     }
@@ -354,7 +385,12 @@ impl<'a> Value<'a> {
             }
             Repr::Map(MapRef::Const(kvs)) => Const::Map(kvs.clone()),
             Repr::Map(MapRef::Owned(kvs, _)) => Const::Map(
-                kvs.iter().map(|(k, v)| Some((k.clone(), v.to_const_within(budget)?))).collect::<Option<_>>()?,
+                kvs.iter()
+                    .map(|(k, v)| match k {
+                        Str::Shared(k) => Some((k.clone(), v.to_const_within(budget)?)),
+                        Str::Borrowed(_) => None,
+                    })
+                    .collect::<Option<_>>()?,
             ),
             Repr::Str(Str::Borrowed(_))
             | Repr::Bytes(Bytes::Borrowed(_))
@@ -439,6 +475,14 @@ impl<'a> Value<'a> {
     pub(crate) fn as_seq(&self) -> Option<&Seq<'a>> {
         match &self.0 {
             Repr::Array(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The string, borrowed or shared as the value holds it.
+    pub(crate) fn to_str(&self) -> Option<Str<'a>> {
+        match &self.0 {
+            Repr::Str(s) => Some(s.clone()),
             _ => None,
         }
     }
@@ -557,5 +601,40 @@ fn count_const(c: &Const, limit: u64, n: &mut u64) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_gives_its_keys_without_copying_them() {
+        fn key_of<'a>(m: &Value<'a>) -> Str<'a> {
+            let mut found = None;
+            m.as_map().unwrap().for_each(&mut |k, _| {
+                found = Some(k);
+                ControlFlow::Break(())
+            });
+            found.unwrap()
+        }
+
+        let mut host = crate::DynMap::new();
+        host.insert("gift", crate::Dynamic::Nil);
+        let mut host_key = None;
+        MapView::for_each(&host, &mut |k, _| {
+            host_key = Some(k.as_ptr());
+            ControlFlow::Break(())
+        });
+        let borrowed = Value(Repr::Map(MapRef::Borrowed(&host)));
+        assert_eq!(Some(key_of(&borrowed).as_str().as_ptr()), host_key);
+
+        // A computed map shares the string its key came from, and so does reading it.
+        let text: Arc<str> = Arc::from("gift");
+        let from = Value(Repr::Str(Str::Shared(text.clone())));
+        let computed = Value::map(alloc::vec![(from.to_str().unwrap(), Value::NIL)]);
+        assert_eq!(key_of(&computed).as_str().as_ptr(), text.as_ptr());
+        let constant = Value::from_const(&computed.to_const().unwrap());
+        assert_eq!(key_of(&constant).as_str().as_ptr(), text.as_ptr());
     }
 }

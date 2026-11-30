@@ -68,7 +68,7 @@ impl Dynamic {
                 let mut deep = false;
                 m.for_each(&mut |k, v| match inner(&v) {
                     Some(x) => {
-                        out.insert(k, x);
+                        out.insert(k.as_str(), x);
                         ControlFlow::Continue(())
                     }
                     None => {

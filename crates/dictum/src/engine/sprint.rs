@@ -9,7 +9,7 @@ use dictum_syntax::Span;
 
 use super::builtins;
 use super::frame::{Fault, Frame, Text, deeper, internal, steps};
-use super::value::{Depth, MapRef, Repr, Value};
+use super::value::{Depth, MapRef, Repr, Str, Value};
 
 /// `string(x)`: Go's `fmt.Sprint(x)`. One step per container element.
 pub(super) fn go_string(
@@ -38,7 +38,7 @@ pub(super) fn go_string(
                 if i > 0 {
                     out.push(f, ' ', span)?;
                 }
-                out.push_str(f, k, span)?;
+                out.push_str(f, k.as_str(), span)?;
                 out.push(f, ':', span)?;
                 go_string(x, out, deeper(depth, span)?, f, span)?;
             }
@@ -115,10 +115,10 @@ fn scalar(v: &Value<'_>, out: &mut Text, f: &mut Frame<'_>, span: Span) -> Resul
 }
 
 /// A map's entries by key, as Go prints them.
-fn sorted_entries<'a>(m: &MapRef<'a>) -> Vec<(String, Value<'a>)> {
-    let mut entries: Vec<(String, Value<'a>)> = Vec::with_capacity(m.len());
+fn sorted_entries<'a>(m: &MapRef<'a>) -> Vec<(Str<'a>, Value<'a>)> {
+    let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
     m.for_each(&mut |k, x| {
-        entries.push((k.into(), x));
+        entries.push((k, x));
         ControlFlow::Continue(())
     });
     entries.sort_by(|a, b| a.0.cmp(&b.0));

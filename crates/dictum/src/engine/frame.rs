@@ -201,12 +201,12 @@ impl Text {
         &self.buf
     }
 
-    pub(super) fn into_shared(self) -> Arc<str> {
-        Arc::from(self.buf)
+    pub(super) fn into_str(self) -> Str<'static> {
+        Str::Shared(Arc::from(self.buf))
     }
 
     pub(super) fn into_value(self) -> Value<'static> {
-        Value(Repr::Str(Str::Shared(self.into_shared())))
+        Value(Repr::Str(self.into_str()))
     }
 }
 
