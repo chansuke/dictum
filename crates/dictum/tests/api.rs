@@ -581,6 +581,24 @@ fn a_report_copies_at_most_max_alloc() {
 }
 
 #[test]
+fn a_large_map_is_compared_and_copied_out_in_less_than_quadratic_time() {
+    // A JSON object of 100,000 keys is far inside the default limits. Looking up each
+    // key with a linear scan took 15 s in a release build, so 10 s in any build means
+    // the work no longer grows with the square of the entries.
+    let mut facts = sample();
+    let keys: Vec<String> = (0..100_000).map(|i| format!("\"k{i:07}\":{i}")).collect();
+    facts.user.name = format!("{{{}}}", keys.join(","));
+    let ctx = Ctx::new(&facts);
+    let started = std::time::Instant::now();
+    let copied = Rule::<Dynamic, Facts>::compile("fromJSON(user.Name)", &schema()).unwrap().eval(&ctx).unwrap();
+    assert!(matches!(&copied, Dynamic::Map(m) if m.len() == 100_000));
+    let equal = Rule::<bool, Facts>::compile("fromJSON(user.Name) == fromJSON(user.Name)", &schema()).unwrap();
+    assert!(equal.eval(&ctx).unwrap());
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
 fn to_json_enforces_depth_limit_on_deeply_nested_dynamic() {
     let rule = Rule::<String, Facts>::compile("toJSON(user.Attrs)", &schema()).unwrap();
     let nest_array = |levels: usize| {

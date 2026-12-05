@@ -64,12 +64,15 @@ impl Dynamic {
             Repr::Duration(d) => Dynamic::Duration(*d),
             Repr::Location(z) => Dynamic::Location(z.clone()),
             Repr::Array(seq) => Dynamic::Array(seq.iter().map(|x| inner(&x)).collect::<Option<_>>()?),
+            // The keys of a map and the fields of a struct are unique already, so the
+            // copy skips `DynMap::insert`, which scans for the key: copying a map of
+            // n entries took n * n / 2 comparisons.
             Repr::Map(m) => {
-                let mut out = DynMap::new();
+                let mut entries = Vec::with_capacity(m.len());
                 let mut deep = false;
                 m.for_each(&mut |k, v| match inner(&v) {
                     Some(x) => {
-                        out.insert(k.as_str(), x);
+                        entries.push((String::from(k.as_str()), x));
                         ControlFlow::Continue(())
                     }
                     None => {
@@ -80,15 +83,16 @@ impl Dynamic {
                 if deep {
                     return None;
                 }
-                Dynamic::Map(out)
+                Dynamic::Map(DynMap { entries })
             }
             Repr::Object(o) => {
-                let mut out = DynMap::new();
-                for (i, f) in o.desc().fields().iter().enumerate() {
+                let fields = o.desc().fields();
+                let mut entries = Vec::with_capacity(fields.len());
+                for (i, f) in fields.iter().enumerate() {
                     let id = u16::try_from(i).map_or_else(|_| missing_field(), |i| o.field(FieldId::new(i)));
-                    out.insert(f.name(), inner(&id)?);
+                    entries.push((String::from(f.name()), inner(&id)?));
                 }
-                Dynamic::Map(out)
+                Dynamic::Map(DynMap { entries })
             }
         })
     }
