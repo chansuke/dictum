@@ -898,11 +898,7 @@ pub(super) fn check<'a>(v: Value<'a>, ty: &Type, f: &mut Frame<'a>, span: Span) 
                 return Ok(v);
             }
             steps(f, m.len(), span)?;
-            let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
-            m.for_each(&mut |k, x| {
-                entries.push((k, x));
-                ControlFlow::Continue(())
-            });
+            let entries = m.entries();
             let mut out = Vec::with_capacity(entries.len());
             let mut changed = false;
             for (k, x) in entries {
