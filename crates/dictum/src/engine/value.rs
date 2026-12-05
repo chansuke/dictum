@@ -51,6 +51,7 @@ pub trait SeqView {
 }
 
 /// A borrowed string-keyed map, iterated in its container's (deterministic) order.
+/// Its keys are unique: the output copy relies on it.
 pub trait MapView {
     /// Number of entries.
     fn len(&self) -> usize;

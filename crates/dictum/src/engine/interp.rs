@@ -698,14 +698,15 @@ pub(super) fn deep_equal(
                 return Ok(false);
             }
             steps(f, a.len(), span)?;
-            let mut entries = Vec::with_capacity(a.len());
-            a.for_each(&mut |k, v| {
-                entries.push((k, v));
-                ControlFlow::Continue(())
-            });
-            for (k, x) in entries {
-                match b.get(k.as_str()) {
-                    Some(y) if deep_equal(&x, &y, deeper(depth, span)?, f, span)? => {}
+            // `b` by key, searched in halves: `MapRef::get` scans a computed map or a
+            // host's `DynMap`, which made comparing maps of n entries n * n / 2 steps
+            // of work. `a` keeps its order, so the first difference found is the same.
+            let mut by_key = b.entries();
+            by_key.sort_unstable_by(|x, y| x.0.cmp(&y.0));
+            for (k, x) in a.entries() {
+                let found = by_key.binary_search_by(|(key, _)| key.as_str().cmp(k.as_str()));
+                match found.ok().and_then(|i| by_key.get(i)) {
+                    Some((_, y)) if deep_equal(&x, y, deeper(depth, span)?, f, span)? => {}
                     _ => return Ok(false),
                 }
             }
