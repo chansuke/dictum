@@ -3,7 +3,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::ControlFlow;
 
 use dictum_syntax::Span;
 
@@ -116,11 +115,7 @@ fn scalar(v: &Value<'_>, out: &mut Text, f: &mut Frame<'_>, span: Span) -> Resul
 
 /// A map's entries by key, as Go prints them.
 fn sorted_entries<'a>(m: &MapRef<'a>) -> Vec<(Str<'a>, Value<'a>)> {
-    let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
-    m.for_each(&mut |k, x| {
-        entries.push((k, x));
-        ControlFlow::Continue(())
-    });
+    let mut entries = m.entries();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }

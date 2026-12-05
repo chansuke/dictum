@@ -10,7 +10,6 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
-use core::ops::ControlFlow;
 
 use dictum_check::FieldId;
 use dictum_syntax::{MAX_DEPTH, Span};
@@ -174,11 +173,7 @@ impl Encoder<'_, '_> {
                     self.push_str("{}")?;
                     return Ok(());
                 }
-                let mut entries: Vec<(Str<'a>, Value<'a>)> = Vec::with_capacity(m.len());
-                m.for_each(&mut |k, x| {
-                    entries.push((k, x));
-                    ControlFlow::Continue(())
-                });
+                let mut entries = m.entries();
                 if entries.is_empty() {
                     self.push_str("{}")?;
                     return Ok(());

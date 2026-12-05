@@ -258,6 +258,16 @@ impl<'a> MapRef<'a> {
         }
     }
 
+    /// The entries in order.
+    pub(crate) fn entries(&self) -> Vec<(Str<'a>, Value<'a>)> {
+        let mut out = Vec::with_capacity(self.len());
+        self.for_each(&mut |k, v| {
+            out.push((k, v));
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
     /// Visit entries in order until `f` breaks. Keeping a key costs no copy: it is
     /// borrowed from the facts or shared, so it needs no charge to `max_alloc`.
     pub(crate) fn for_each(&self, f: &mut dyn FnMut(Str<'a>, Value<'a>) -> ControlFlow<()>) {
