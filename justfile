@@ -113,6 +113,10 @@ fuzz target seconds="60":
     need=$(grep -B3 '^name = "{{target}}"' fuzz/Cargo.toml | grep -oE '^# M[0-9]+' | grep -oE '[0-9]+')
     have=$(just milestone)
     if (( have < need )); then echo "{{target}}: pending M$need (MILESTONE = $have)"; exit 0; fi
+    # ASan stores the stack of every allocation, and the parser's recursion makes a new
+    # stack at each depth, so full stacks grew RSS past the limit over a long run while
+    # the live heap stayed under 100 MB. Eight frames still name the caller.
+    export ASAN_OPTIONS="malloc_context_size=8${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
     cargo +nightly fuzz run --target {{host}} {{target}} -- -max_total_time={{seconds}} -rss_limit_mb=2048
 
 # Lean proofs and the dictum-oracle executable (a `sorry` or any warning fails the build).
