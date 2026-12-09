@@ -618,6 +618,29 @@ fn a_large_computed_map_is_looked_up_by_key_in_less_than_quadratic_time() {
 }
 
 #[test]
+fn a_large_host_map_is_built_and_looked_up_by_key_in_less_than_quadratic_time() {
+    // With a scan for each key, building a `DynMap` of 100,000 entries took 15 s in a
+    // release build, and a rule that looks up each of its keys as long again.
+    let started = std::time::Instant::now();
+    let mut host = DynMap::new();
+    for i in 0..100_000 {
+        assert_eq!(host.insert(format!("k{i:07}"), Dynamic::Int(i)), None);
+    }
+    assert_eq!(host.insert("k0000007", Dynamic::Int(-7)), Some(Dynamic::Int(7)));
+    assert_eq!(host.len(), 100_000);
+    assert_eq!(host.get("k0000007"), Some(&Dynamic::Int(-7)));
+    assert_eq!(host.iter().nth(7), Some(("k0000007", &Dynamic::Int(-7))));
+    let mut facts = sample();
+    facts.user.attrs = Dynamic::Map(host);
+    let ctx = Ctx::new(&facts);
+    let src = "all(keys(user.Attrs), user.Attrs[#] != nil) && user.Attrs.k0099999 == 99999 && user.Attrs.k1 == nil";
+    let rule = Rule::<bool, Facts>::compile(src, &schema()).unwrap();
+    assert!(rule.eval(&ctx).unwrap());
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
 fn to_json_enforces_depth_limit_on_deeply_nested_dynamic() {
     let rule = Rule::<String, Facts>::compile("toJSON(user.Attrs)", &schema()).unwrap();
     let nest_array = |levels: usize| {

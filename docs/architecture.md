@@ -187,7 +187,7 @@ Changed after review:
 - We accept that a forgotten `with_now` is found at evaluation time (`ClockUnset`, E0311), not at Rust compile time, in exchange for `Ctx::new(&facts)` staying small and rules that never call `now()` needing no time. Results stay deterministic because there is still no default clock.
 - We accept no generic or enum facts, no `HashMap`, and no `u64` in v0.1, in exchange for `static` descriptors (no lazy init, no `Arc`) and deterministic, overflow-free reads.
 - We accept a 128-level AST depth limit, in exchange for bounded stacks in every pass and in evaluation. Rules with 150 chained `+` are rejected.
-- We accept linear-time map-literal lookup and binary-search constant sets, in exchange for no hasher in `no_std` and no hash-seeding questions.
+- We accept linear-time lookup in a constant map and binary-search constant sets, in exchange for no hasher in `no_std` and no hash-seeding questions. A map built during evaluation or a host's `DynMap` with more than 16 entries searches its keys in halves, since its size follows the facts.
 - We accept that `explain` runs a tree-walking interpreter, slower than the closure tree and held to the same no-panic and budget bar, in exchange for no second compiler, no once-cell, exact per-node spans, and a differential oracle reachable through the public API.
 - We accept that a rule in a set may stay within its budget only because another rule paid for shared work, in exchange for computing shared work once.
 - We accept that one failing rule in a set hides the values of every rule, including those that ran before it, in exchange for one `Result` to handle, as in the doc. A caller that needs the others evaluates them as separate `Rule`s.
