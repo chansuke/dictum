@@ -599,6 +599,25 @@ fn a_large_map_is_compared_and_copied_out_in_less_than_quadratic_time() {
 }
 
 #[test]
+fn a_large_computed_map_is_looked_up_by_key_in_less_than_quadratic_time() {
+    // Looking up each key of a map of 100,000 entries with a scan took 16 s in a
+    // release build. `fromJSON` builds its map in key order and this `groupBy` in
+    // reverse order, so both ways of finding a key run.
+    let mut facts = sample();
+    let keys: Vec<String> = (0..100_000).map(|i| format!("\"k{i:07}\":{i}")).collect();
+    facts.user.name = format!("{{{}}}", keys.join(","));
+    let ctx = Ctx::new(&facts);
+    let src = "let m = fromJSON(user.Name); let g = groupBy(reverse(keys(m)), #); \
+               all(keys(m), m[#] != nil && g[#] != nil) && m.k0099999 == 99999 && g.k0000000 == [\"k0000000\"] \
+               && m.k1 == nil && g.k1 == nil";
+    let rule = Rule::<bool, Facts>::compile(src, &schema()).unwrap();
+    let started = std::time::Instant::now();
+    assert!(rule.eval(&ctx).unwrap());
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
 fn to_json_enforces_depth_limit_on_deeply_nested_dynamic() {
     let rule = Rule::<String, Facts>::compile("toJSON(user.Attrs)", &schema()).unwrap();
     let nest_array = |levels: usize| {
