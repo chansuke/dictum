@@ -1,12 +1,14 @@
 //! An owned, dynamically typed value.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use dictum_check::{FieldId, Type};
 
-use crate::engine::value::{Bytes, Depth, MapRef, MapView, Repr, Seq, SeqView, Str, Value, missing_field};
+use crate::engine::value::{Bytes, Depth, MapRef, MapView, Repr, SCAN_MAX, Seq, SeqView, Str, Value, missing_field};
 use crate::facts::Field;
 
 /// An owned value whose type is known only at run time.
@@ -65,14 +67,13 @@ impl Dynamic {
             Repr::Location(z) => Dynamic::Location(z.clone()),
             Repr::Array(seq) => Dynamic::Array(seq.iter().map(|x| inner(&x)).collect::<Option<_>>()?),
             // The keys of a map and the fields of a struct are unique already, so the
-            // copy skips `DynMap::insert`, which scans for the key: copying a map of
-            // n entries took n * n / 2 comparisons.
+            // copy skips the search `DynMap::insert` makes for each key.
             Repr::Map(m) => {
                 let mut entries = Vec::with_capacity(m.len());
                 let mut deep = false;
                 m.for_each(&mut |k, v| match inner(&v) {
                     Some(x) => {
-                        entries.push((String::from(k.as_str()), x));
+                        entries.push((Arc::from(k.as_str()), x));
                         ControlFlow::Continue(())
                     }
                     None => {
@@ -83,16 +84,16 @@ impl Dynamic {
                 if deep {
                     return None;
                 }
-                Dynamic::Map(DynMap { entries })
+                Dynamic::Map(DynMap::from_unique(entries))
             }
             Repr::Object(o) => {
                 let fields = o.desc().fields();
                 let mut entries = Vec::with_capacity(fields.len());
                 for (i, f) in fields.iter().enumerate() {
                     let id = u16::try_from(i).map_or_else(|_| missing_field(), |i| o.field(FieldId::new(i)));
-                    entries.push((String::from(f.name()), inner(&id)?));
+                    entries.push((Arc::from(f.name()), inner(&id)?));
                 }
-                Dynamic::Map(DynMap { entries })
+                Dynamic::Map(DynMap::from_unique(entries))
             }
         })
     }
@@ -173,39 +174,67 @@ fn write_value(v: &Dynamic, out: &mut String, depth: Depth) {
 
 /// String-keyed map in insertion order with unique keys.
 ///
-/// The `Vec` is private so uniqueness holds by construction; lookups are linear,
-/// which suits attribute bags. Swapping in an index later is invisible to callers.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The entries are private so uniqueness holds by construction. A small map finds
+/// a key by a scan, which suits attribute bags; a larger one keeps an index.
+#[derive(Clone, Default)]
 pub struct DynMap {
-    entries: Vec<(String, Dynamic)>,
+    entries: Vec<(Arc<str>, Dynamic)>,
+    /// Each key's position in `entries`, once there are more than [`SCAN_MAX`]. With
+    /// scans, building a map of n entries from a JSON object took n * n / 2
+    /// comparisons, and as many again for a rule that looks up each of its keys.
+    by_key: BTreeMap<Arc<str>, usize>,
 }
 
 impl DynMap {
     /// Empty map.
     pub const fn new() -> Self {
-        DynMap { entries: Vec::new() }
+        DynMap { entries: Vec::new(), by_key: BTreeMap::new() }
+    }
+
+    /// A map of `entries`, whose keys are unique.
+    fn from_unique(entries: Vec<(Arc<str>, Dynamic)>) -> Self {
+        let mut map = DynMap { entries, by_key: BTreeMap::new() };
+        map.index();
+        map
+    }
+
+    /// Index the keys once there are more than [`SCAN_MAX`] entries.
+    fn index(&mut self) {
+        if self.entries.len() > SCAN_MAX && self.by_key.len() < self.entries.len() {
+            let start = self.by_key.len();
+            for (i, (k, _)) in self.entries.iter().enumerate().skip(start) {
+                self.by_key.insert(k.clone(), i);
+            }
+        }
+    }
+
+    fn position(&self, key: &str) -> Option<usize> {
+        if self.by_key.is_empty() {
+            self.entries.iter().position(|(k, _)| &**k == key)
+        } else {
+            self.by_key.get(key).copied()
+        }
     }
 
     /// Insert or replace (keeping the original position). Returns the old value.
     pub fn insert(&mut self, key: impl Into<String>, value: Dynamic) -> Option<Dynamic> {
         let key = key.into();
-        match self.entries.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, v)) => Some(core::mem::replace(v, value)),
-            None => {
-                self.entries.push((key, value));
-                None
-            }
+        if let Some((_, v)) = self.position(&key).and_then(|i| self.entries.get_mut(i)) {
+            return Some(core::mem::replace(v, value));
         }
+        self.entries.push((Arc::from(key), value));
+        self.index();
+        None
     }
 
     /// Lookup.
     pub fn get(&self, key: &str) -> Option<&Dynamic> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.position(key).and_then(|i| self.entries.get(i)).map(|(_, v)| v)
     }
 
     /// Entries in order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Dynamic)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.entries.iter().map(|(k, v)| (&**k, v))
     }
 
     /// Number of entries.
@@ -216,6 +245,19 @@ impl DynMap {
     /// Whether empty.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+// The index follows from the entries, so equality and `Debug` look at the entries only.
+impl PartialEq for DynMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl core::fmt::Debug for DynMap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DynMap").field("entries", &self.entries).finish()
     }
 }
 
