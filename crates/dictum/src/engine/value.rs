@@ -5,6 +5,7 @@
 //! `Field` impls use. Changing the representation touches this file and the engine,
 //! nothing else.
 
+use alloc::rc::Rc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -235,18 +236,74 @@ impl<'a> Seq<'a> {
 pub(crate) enum MapRef<'a> {
     /// A fact field.
     Borrowed(&'a dyn MapView),
-    /// A map literal: insertion order, unique keys (checked when built). Literals
-    /// are small, so lookup is a linear scan; no hasher is needed in `no_std`.
-    Owned(Arc<[(Str<'a>, Value<'a>)]>, u16),
+    /// A map built during evaluation: insertion order, unique keys (checked when
+    /// built), and a way to find a key in O(log n).
+    Owned(Rc<OwnedMap<'a>>, u16),
     /// A constant of the rule, as `Seq::Const`.
     Const(Arc<[(Arc<str>, Const)]>),
+}
+
+/// The entries of a map built during evaluation, and how to find a key among them.
+/// It is shared by `Rc`: a `Value` may borrow a host's `MapView`, which need not be
+/// `Sync`, so a value never crosses threads.
+/// With a scan, a rule that looks up each key of a large map from the facts, such as
+/// `all(keys(m), m[#] > 0)`, took n * n / 2 comparisons for n steps of its budget.
+pub(crate) struct OwnedMap<'a> {
+    kvs: Vec<(Str<'a>, Value<'a>)>,
+    lookup: Lookup,
+}
+
+/// How [`OwnedMap::get`] finds a key.
+enum Lookup {
+    /// A few entries: a scan costs no more than a search in halves, and needs no index.
+    Scan,
+    /// The entries are in key order already, as `fromJSON` and `fromPairs` build them.
+    Sorted,
+    /// The positions of the entries in key order, for a larger map in another order,
+    /// such as `groupBy`'s. It adds a word per entry, a quarter of what the entry costs.
+    ByKey(Vec<usize>),
+}
+
+/// The most entries a map finds a key in by a scan, here and in `DynMap`.
+pub(crate) const SCAN_MAX: usize = 16;
+
+impl<'a> OwnedMap<'a> {
+    fn new(kvs: Vec<(Str<'a>, Value<'a>)>) -> Self {
+        let key = |i: usize| kvs.get(i).map(|(k, _)| k);
+        let lookup = if kvs.len() <= SCAN_MAX {
+            Lookup::Scan
+        } else if kvs.windows(2).all(|w| matches!(w, [(a, _), (b, _)] if a < b)) {
+            Lookup::Sorted
+        } else {
+            let mut by_key: Vec<usize> = (0..kvs.len()).collect();
+            by_key.sort_unstable_by(|&i, &j| key(i).cmp(&key(j)));
+            Lookup::ByKey(by_key)
+        };
+        OwnedMap { kvs, lookup }
+    }
+
+    fn get(&self, key: &str) -> Option<&Value<'a>> {
+        let found = match &self.lookup {
+            Lookup::Scan => self.kvs.iter().find(|(k, _)| k.as_str() == key),
+            Lookup::Sorted => {
+                let at = self.kvs.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok();
+                at.and_then(|i| self.kvs.get(i))
+            }
+            Lookup::ByKey(by_key) => {
+                let key_at = |i: usize| self.kvs.get(i).map(|(k, _)| k.as_str());
+                let at = by_key.binary_search_by(|&i| key_at(i).cmp(&Some(key))).ok();
+                at.and_then(|p| by_key.get(p)).and_then(|&i| self.kvs.get(i))
+            }
+        };
+        found.map(|(_, v)| v)
+    }
 }
 
 impl<'a> MapRef<'a> {
     pub(crate) fn len(&self) -> usize {
         match self {
             MapRef::Borrowed(m) => m.len(),
-            MapRef::Owned(kvs, _) => kvs.len(),
+            MapRef::Owned(m, _) => m.kvs.len(),
             MapRef::Const(kvs) => kvs.len(),
         }
     }
@@ -254,7 +311,7 @@ impl<'a> MapRef<'a> {
     pub(crate) fn get(&self, key: &str) -> Option<Value<'a>> {
         match self {
             MapRef::Borrowed(m) => m.get(key),
-            MapRef::Owned(kvs, _) => kvs.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v.clone()),
+            MapRef::Owned(m, _) => m.get(key).cloned(),
             MapRef::Const(kvs) => kvs.iter().find(|(k, _)| &**k == key).map(|(_, v)| Value::from_const(v)),
         }
     }
@@ -274,8 +331,8 @@ impl<'a> MapRef<'a> {
     pub(crate) fn for_each(&self, f: &mut dyn FnMut(Str<'a>, Value<'a>) -> ControlFlow<()>) {
         match self {
             MapRef::Borrowed(m) => m.for_each(&mut |k, v| f(Str::Borrowed(k), v)),
-            MapRef::Owned(kvs, _) => {
-                for (k, v) in kvs.iter() {
+            MapRef::Owned(m, _) => {
+                for (k, v) in m.kvs.iter() {
                     if f(k.clone(), v.clone()).is_break() {
                         break;
                     }
@@ -333,7 +390,7 @@ impl<'a> Value<'a> {
     /// the rule already has, shared, or a `Text`'s, which was charged.
     pub(crate) fn map(kvs: Vec<(Str<'a>, Value<'a>)>) -> Self {
         let depth = nesting(kvs.iter().map(|(_, v)| v));
-        Value(Repr::Map(MapRef::Owned(Arc::from(kvs), depth)))
+        Value(Repr::Map(MapRef::Owned(Rc::new(OwnedMap::new(kvs)), depth)))
     }
 
     /// How deeply containers built during evaluation nest inside this value: 0 for a
@@ -395,8 +452,9 @@ impl<'a> Value<'a> {
                 Const::Array(xs.iter().map(|x| x.to_const_within(budget)).collect::<Option<_>>()?)
             }
             Repr::Map(MapRef::Const(kvs)) => Const::Map(kvs.clone()),
-            Repr::Map(MapRef::Owned(kvs, _)) => Const::Map(
-                kvs.iter()
+            Repr::Map(MapRef::Owned(m, _)) => Const::Map(
+                m.kvs
+                    .iter()
                     .map(|(k, v)| match k {
                         Str::Shared(k) => Some((k.clone(), v.to_const_within(budget)?)),
                         Str::Borrowed(_) => None,
